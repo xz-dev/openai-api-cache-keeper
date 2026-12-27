@@ -222,6 +222,7 @@ func (s *store) snapshot(ctx context.Context, owner [32]byte, lookup func(*bolt.
 		s.releaseGeneration(g)
 		return nil, err
 	}
+	s.activeReadPins++
 	return snapshot, nil
 }
 
@@ -235,7 +236,10 @@ func (h *historySnapshot) Close() error {
 		if h.pin == "" {
 			return
 		}
-		h.err = h.store.release(h.pin)
+		h.store.mu.Lock()
+		h.store.activeReadPins--
+		h.err = h.store.releaseLocked(h.pin)
+		h.store.mu.Unlock()
 		if errors.Is(h.err, errStoreClosed) {
 			h.err = nil // store shutdown discards all cache ownership together
 		}

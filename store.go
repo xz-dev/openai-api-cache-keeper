@@ -36,6 +36,7 @@ type store struct {
 	ttl                                 time.Duration
 	maxLive, maxMeta, pinMax, compactAt int64
 	maxEntries                          int64
+	activeReadPins                      int64 // under mu; socket pins can also have zero payload
 	now                                 func() time.Time
 	compactCopy                         func(*bolt.DB, *bolt.DB, int64) error
 	stageCommitted                      func() error
@@ -646,7 +647,24 @@ func (s *store) acceptStream(ctx context.Context, id string, owner [32]byte, sou
 		if st.pinned > s.pinMax {
 			return errStoreBudget
 		}
-		for (s.maxLive > 0 && st.live > s.maxLive) || (sharedLimit >= 0 && st.live > sharedLimit) || st.meta > s.maxMeta || (s.maxEntries > 0 && entries > s.maxEntries) {
+		// Each expansion holds its parse credit and one temporary pin. Only
+		// count socket pins near the limit, and only up to the parser bound.
+		maxReaders := maxInputWorkingBytes / inputParseCredit(nil)
+		var socketPins int64
+		if st.meta > s.maxMeta-maxReaders*pinMetaOverhead {
+			c := st.tx.Bucket(bucketPins).Cursor()
+			for k, _ := c.First(); k != nil && socketPins < maxReaders+s.activeReadPins; k, _ = c.Next() {
+				socketPins++
+			}
+			socketPins -= s.activeReadPins
+		}
+		needsRoom := func() bool {
+			// Active snapshots already hold their charged share of the reserve.
+			spare := max(0, min(maxReaders, entries+socketPins)-s.activeReadPins)
+			return st.meta > s.maxMeta-spare*pinMetaOverhead
+		}
+		for (s.maxLive > 0 && st.live > s.maxLive) || (sharedLimit >= 0 && st.live > sharedLimit) ||
+			needsRoom() || (s.maxEntries > 0 && entries > s.maxEntries) {
 			var victim []byte
 			var oldest int64
 			if err := responses.ForEach(func(k, v []byte) error {
@@ -684,6 +702,10 @@ func (s *store) putPinned(owner [32]byte, _, _ string, full []json.RawMessage) (
 func (s *store) release(pin string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.releaseLocked(pin)
+}
+
+func (s *store) releaseLocked(pin string) error {
 	return s.update(func(st *storeTx) error { return st.dropPin(pin) })
 }
 
