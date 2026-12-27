@@ -1,0 +1,53 @@
+name: keeper-revision-tag
+on:
+  push:
+    branches: [ci/keeper-revision-tag-d80d553]
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  bind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE: d80d55382ba5d950619c03e9a02b167b340717e4
+      RELEASE: e1ba4cc136a7646d9a06c7255468e0c937dfe354
+      INDEX: sha256:e548a6ab0186354f6e598a2298e83d4bed36249841fefcb883702c67c91166bd
+      IMAGE: ghcr.io/xz-dev/openai-api-cache-keeper
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Require the tested source and successful image workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = xz-dev/openai-api-cache-keeper
+          test "$(git rev-parse HEAD^)" = "$RELEASE"
+          test "$(git rev-parse HEAD~3)" = "$SOURCE"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/keeper-revision-tag.yml
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52143886781" | jq -e --arg r "$RELEASE" '.head_sha == $r and .conclusion == "success" and .name == "snapshot-headroom"' >/dev/null
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Bind the missing revision tag to the existing index without rebuilding
+        run: |
+          set -euo pipefail
+          digest() { docker buildx imagetools inspect "$1" | awk '$1=="Digest:" {print $2}'; }
+          test "$(digest "$IMAGE:ci-$SOURCE")" = "$INDEX"
+          test "$(digest "$IMAGE@$INDEX")" = "$INDEX"
+          if current=$(digest "$IMAGE:$SOURCE" 2>missing.log); then
+            test "$current" = "$INDEX"
+          else
+            grep -Eiq 'not found|manifest unknown' missing.log
+            ! grep -Eiq 'denied|unauthorized|forbidden|401|403' missing.log || exit 1
+            docker buildx imagetools create --tag "$IMAGE:$SOURCE" "$IMAGE@$INDEX"
+          fi
+          test "$(digest "$IMAGE:$SOURCE")" = "$INDEX"
+          echo "Verified revision $SOURCE at $INDEX" >> "$GITHUB_STEP_SUMMARY"
