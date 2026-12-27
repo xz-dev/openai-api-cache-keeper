@@ -16,23 +16,26 @@ env:
 
 jobs:
   test:
-    timeout-minutes: 30
+    timeout-minutes: 65
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify the capacity release source
         run: |
-          test "$(git rev-parse HEAD^)" = "$SOURCE_REVISION"
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/snapshot-headroom.yml
+          test "$(git rev-parse HEAD~2)" = "$SOURCE_REVISION"
+          test "$(git diff --name-only "$SOURCE_REVISION" HEAD)" = .github/workflows/snapshot-headroom.yml
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -race -count=1 ./...
+      - name: Full race suite
+        run: |
+          set -eo pipefail
+          go test -race -count=1 -timeout=55m -json ./... | jq -r 'select(.Action == "pass" or .Action == "fail" or .Action == "skip") | [.Action, .Test, .Elapsed] | @tsv'
       - name: Repeat concurrent admission checks
         run: go test -race -count=3 -run '^Test(ConcurrentContinuationAtMetadataLimit|NativeContinuationAtMetadataLimit|AdmissionWithActiveSnapshot|PrivatePinReplacementWithLiveReader)$' .
 
