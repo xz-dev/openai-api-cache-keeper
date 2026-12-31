@@ -590,11 +590,8 @@ func (k *keeper) prepareDiskAdmit(ctx context.Context, raw *spool, owner [32]byt
 	}
 	sort.Strings(keys)
 	names := make([][]byte, len(keys))
-	var skip int64
-	if wsEnvelope {
-		skip = int64(ticketPrefixLen - 1)
-	}
-	planned := skip + int64(len(`{"input":[]}`)) + histBytes
+	// Count only the expanded request. The WS writer adds the internal ticket on the wire.
+	planned := int64(len(`{"input":[]}`)) + histBytes
 	if i, ok := seen["model"]; ok {
 		planned += int64(len(`"model":,`)) + other[i].end - other[i].start
 	}
@@ -631,7 +628,7 @@ func (k *keeper) prepareDiskAdmit(ctx context.Context, raw *spool, owner [32]byt
 	var tk *capTicket
 	if admit != nil {
 		var e *apiError
-		if tk, e = admit(planned - skip); e != nil {
+		if tk, e = admit(planned); e != nil {
 			return nil, e
 		}
 	}
@@ -647,14 +644,6 @@ func (k *keeper) prepareDiskAdmit(ctx context.Context, raw *spool, owner [32]byt
 	t.file = f
 	out := &spoolWriter{f: f, limit: historyMax}
 	copyBuf := make([]byte, 32<<10)
-	if wsEnvelope {
-		// Reserve room before `{` for a ticket as the frame's first member;
-		// an unticketed frame skips it, so its bytes are unchanged.
-		if err := out.write(bytes.Repeat([]byte(" "), ticketPrefixLen-1)); err != nil {
-			return fail(err)
-		}
-		f.skip = int64(ticketPrefixLen - 1)
-	}
 	if err := out.write([]byte(`{`)); err != nil {
 		return fail(err)
 	}
@@ -794,11 +783,6 @@ func (k *keeper) prepareDiskAdmit(ctx context.Context, raw *spool, owner [32]byt
 	}
 	if f.size != planned {
 		return fail(fmt.Errorf("keeper: upstream spool wrote %d bytes, planned %d", f.size, planned))
-	}
-	if tk != nil && wsEnvelope {
-		if err := f.setFirstMember(ticketMember, tk.id()); err != nil {
-			return fail(err)
-		}
 	}
 	if k.cfg.ignoreClientStoreFalse {
 		t.store = true

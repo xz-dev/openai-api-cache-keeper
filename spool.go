@@ -68,7 +68,6 @@ type spool struct {
 	size, offset, diskBytes int64
 	wb                      writeBack
 	reads                   readWindow
-	skip                    int64 // reserved prefix bytes requestBody does not send
 	mu                      sync.Mutex
 	refs                    int
 	ownerClosed             bool
@@ -83,22 +82,6 @@ func (f *spool) attach(t *capTicket) {
 	if t != nil && f.ticket == nil && t.ref() {
 		f.ticket = t
 	}
-}
-
-// setFirstMember fills the reserved frame prefix (see ticketPrefixLen) with
-// `{"<key>":"<value>",`, so the member is the frame's FIRST member: the
-// bridge reads it from a small prefix before spooling (contract with the
-// bridge). value must have the reserved length.
-func (f *spool) setFirstMember(key, value string) error {
-	member := `{"` + key + `":"` + value + `",`
-	if int64(len(member)) != f.skip+1 {
-		return errors.New("frame has no reserved first-member prefix")
-	}
-	if _, err := f.File.WriteAt([]byte(member), f.offset); err != nil {
-		return err
-	}
-	f.skip = 0
-	return nil
 }
 
 func (k *keeper) newSpool() (_ *spool, err error) {
@@ -221,7 +204,7 @@ func (f *spool) requestBody() (*spoolBody, error) {
 		return nil, os.ErrClosed
 	}
 	f.refs++
-	return &spoolBody{SectionReader: io.NewSectionReader(f.File, f.offset+f.skip, f.size-f.skip), spool: f, file: f.File}, nil
+	return &spoolBody{SectionReader: io.NewSectionReader(f.File, f.offset, f.size), spool: f, file: f.File}, nil
 }
 func (b *spoolBody) Close() error {
 	b.once.Do(func() { b.spool.mu.Lock(); defer b.spool.mu.Unlock(); b.err = b.spool.releaseLocked() })

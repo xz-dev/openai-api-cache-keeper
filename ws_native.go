@@ -900,13 +900,21 @@ func (k *keeper) wsNativeClientFrame(ctx context.Context, conn, upstream *websoc
 		t.file.Close()
 		return "", wsError(r.Context(), conn, workingError(err)), probe.prevSet
 	}
+	var src io.Reader = body
+	if tk := t.file.ticket; tk != nil {
+		if src, err = ticketFirst(src, tk.id()); err != nil {
+			body.Close()
+			t.file.Close()
+			return "", wsError(r.Context(), conn, workingError(err)), probe.prevSet
+		}
+	}
 	w, err := upstream.Writer(ctx, websocket.MessageText)
 	if err != nil {
 		body.Close()
 		t.file.Close()
 		return "", innerEndsTurn(nativeOpen, requestIDOf(r), "ws upstream writer", err), probe.prevSet
 	}
-	_, copyErr := io.Copy(struct{ io.Writer }{w}, body)
+	_, copyErr := io.Copy(struct{ io.Writer }{w}, src)
 	closeErr := w.Close()
 	body.Close()
 	if copyErr != nil || closeErr != nil {

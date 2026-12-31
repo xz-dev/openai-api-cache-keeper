@@ -12,9 +12,6 @@ import (
 const ticketHeader = "X-AI-Gateway-Capacity-Ticket"
 const ticketMember = "ai_gateway_capacity_ticket"
 
-// ticketPrefixLen is len(`{"ai_gateway_capacity_ticket":"<32 hex>",`).
-const ticketPrefixLen = len(`{"`+ticketMember+`":"`) + 32 + len(`",`)
-
 // capTicket is keeper's reservation plus its own lease (LOCK_SH on f). refs
 // counts the handler and every spool holding the request's bytes; only at
 // zero is the lease dropped and the release waiter started.
