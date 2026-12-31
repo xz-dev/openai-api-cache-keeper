@@ -1,0 +1,88 @@
+name: ws-ticket
+
+on:
+  push:
+    branches: [ci/keeper-ws-ticket-1f4c018]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REVISION: 1f4c0189ea2d30ca6bd5e5faf0251238735c1562
+
+jobs:
+  test:
+    timeout-minutes: 65
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the capacity release source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_REVISION"
+          test "$(git diff --name-only "$SOURCE_REVISION" HEAD)" = .github/workflows/ws-ticket.yml
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - name: Verify authorization, ticket, history and continuation boundaries
+        shell: bash
+        run: |
+          names='TestWSHistoryLimitExcludesInternalTicket|TestGateWSNativeRelayTicketFirst|TestGateWSTicketMember|TestStripTicketMemberEveryPosition|TestClientTicketMemberStrippedFromRelayedFrames|TestClientTicketHeaderStrippedOnNativePath|TestUnknownLengthTicketLoweredToRealSize|TestWSNativeContinuationExpandsAcrossSockets|TestGateHTTPTicketPropagatedAndReleased|TestAdmissionWithActiveSnapshot|TestNativeContinuationAtMetadataLimit'
+          go test -race -count=1 -timeout=10m -json -run "^($names)$" . | tee "$RUNNER_TEMP/tests.jsonl"
+          jq -es --arg names "$names" '([.[]|select(.Action=="pass" and .Test!=null)|.Test|select(contains("/")|not)]|sort)==($names|split("|")|sort)' "$RUNNER_TEMP/tests.jsonl"
+
+  image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/ci/keeper-ws-ticket-1f4c018'
+    timeout-minutes: 60
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: type=raw,value=ci-${{ env.SOURCE_REVISION }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SOURCE_REVISION }}
+            org.opencontainers.image.created=1970-01-01T00:00:00Z
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+      - name: Record the immutable image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "IMAGE_REF=ghcr.io/${GITHUB_REPOSITORY,,}@$DIGEST"
+          echo "Source $SOURCE_REVISION, digest $DIGEST" >> "$GITHUB_STEP_SUMMARY"
